@@ -1,0 +1,4 @@
+datos/
+*.sqlite
+*.sqlite-*
+.env

@@ -1,0 +1,1 @@
+window.FIT_API = '';
