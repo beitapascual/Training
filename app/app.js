@@ -22,6 +22,9 @@ const monday = value => shift(value,-((fromKey(value).getDay()+6)%7));
 const lastMonth = () => {const now=new Date();return key(new Date(now.getFullYear(),now.getMonth()-1,1)).slice(0,7);};
 const monthLabel = value => format(fromKey(value+'-01'),{month:'long',year:'numeric'});
 const nameKey = name => name.trim().toLocaleLowerCase('es');
+const personalMode = window.FIT_MODE === 'personal';
+const storageKey = 'mi-ritmo-personal:' + new URL('.',location.href).pathname;
+const freshData = () => ({goals:[2,3,2,3],sessions:[],meals:[],dinners:{},recipes:[],routines:[],calorieGoal:null,reviews:{}});
 let token = localStorage.getItem('mi-ritmo-session') || '';
 let data, email, page='Hoy', date=today(), signup=false;
 let noticeTimer;
@@ -44,7 +47,13 @@ async function api(path,method='GET',value) {
 async function save(change) {
   const next=structuredClone(data);
   change(next);
-  await api('data','PUT',{data:next,previous:data});
+  if (personalMode) {
+    const current=localStorage.getItem(storageKey);
+    if(current!==null && JSON.stringify(data)!==current)
+      throw Error('Hay cambios de otra pestaña. Recarga antes de guardar.');
+    try {localStorage.setItem(storageKey,JSON.stringify(next));}
+    catch {throw Error('El navegador no pudo guardar los cambios. Comprueba el espacio disponible.');}
+  } else await api('data','PUT',{data:next,previous:data});
   data=next;
 }
 const submit = (form,action) => form.addEventListener('submit',async event=>{
@@ -59,7 +68,7 @@ const submit = (form,action) => form.addEventListener('submit',async event=>{
 const button = (text,action,style='') => '<button type="button" class="'+style+'" data-action="'+action+'">'+text+'</button>';
 function draw() {
   const account=document.querySelector('#account');
-  account.innerHTML=data?'<small>'+escape(email)+'</small>'+button('Salir','logout'):'';
+  account.innerHTML=personalMode?button('Copias','copies'):data?'<small>'+escape(email)+'</small>'+button('Salir','logout'):'';
   nav.innerHTML=data?['Hoy','Calendario','Rutinas','Comidas','Estadísticas','Revisión'].map(label=>'<button type="button" data-action="page" data-value="'+label+'" '+(page===label?'aria-current="page"':'')+'>'+label+'</button>').join(''):'';
   if (!data) return login();
   if (page==='Hoy' || page==='Calendario') return calendar();
@@ -67,6 +76,42 @@ function draw() {
   if (page==='Comidas') return meals();
   if (page==='Estadísticas') return statistics();
   review();
+}
+function validBackup(state) {
+  const object = value => value && typeof value==='object' && !Array.isArray(value);
+  const number = value => typeof value==='number' && Number.isFinite(value) && value>=0;
+  const optionalNumber = value => value===null || number(value);
+  const text = value => typeof value==='string';
+  const dateValue = value => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(fromKey(value).valueOf()) && key(fromKey(value))===value;
+  const categoryList = value => Array.isArray(value) && value.every(i=>Number.isInteger(i)&&i>=0&&i<categories.length);
+  const exercises = value => Array.isArray(value)&&value.every(item=>object(item)&&text(item.name)&&Array.isArray(item.sets)&&item.sets.every(set=>object(set)&&['kg','reps','rest'].every(field=>optionalNumber(set[field]))));
+  return object(state)&&Array.isArray(state.goals)&&state.goals.length===4&&state.goals.every(n=>Number.isInteger(n)&&n>=0&&n<=7)&&
+    Array.isArray(state.sessions)&&state.sessions.every(item=>object(item)&&text(item.id)&&dateValue(item.date)&&categoryList(item.categories)&&exercises(item.exercises))&&
+    Array.isArray(state.meals)&&state.meals.every(item=>object(item)&&text(item.id)&&dateValue(item.date)&&text(item.name)&&optionalNumber(item.kcal))&&
+    Array.isArray(state.recipes)&&state.recipes.every(item=>object(item)&&text(item.id)&&text(item.name)&&text(item.ingredients)&&text(item.steps))&&
+    Array.isArray(state.routines)&&state.routines.every(item=>object(item)&&text(item.title)&&categoryList(item.categories)&&exercises(item.exercises))&&
+    object(state.dinners)&&Object.values(state.dinners).every(text)&&object(state.reviews)&&Object.values(state.reviews).every(object)&&optionalNumber(state.calorieGoal);
+}
+function copies() {
+  open('Copias de tus datos','<p>Los registros se guardan en este navegador. Exporta una copia para conservarlos si cambias de móvil o borras los datos del sitio.</p>'+button('Descargar copia','export-copy','primary')+'<form><label>Archivo de copia<input type="file" name="copy" accept=".json,application/json" required></label><p class="muted">Restaurar una copia sustituye los datos de este navegador.</p><button>Restaurar copia</button></form>');
+  submit(dialog.querySelector('form'),async values=>{
+    const file=values.get('copy');
+    if(file.size>5_000_000) throw Error('La copia supera el tamaño permitido.');
+    let copy;
+    try {copy=JSON.parse(await file.text());} catch {throw Error('El archivo no contiene una copia válida.');}
+    if(copy?.format!=='mi-ritmo' || copy.version!==1 || !validBackup(copy.data)) throw Error('El archivo no contiene una copia válida.');
+    if(!confirm('¿Sustituir los datos de este navegador por los de esta copia?')) return;
+    await save(next=>Object.assign(next,copy.data));
+    dialog.close();draw();notify('Copia restaurada.');
+  });
+}
+function exportCopy() {
+  const blob=new Blob([JSON.stringify({format:'mi-ritmo',version:1,data},null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;link.download='mi-ritmo-'+today()+'.json';
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function login() {
   main.innerHTML='<section class="login"><div class="hero"><h1>Tu entreno. Tu ritmo.</h1><p class="muted">Lleva tus entrenamientos, cenas y objetivos en un solo sitio.</p></div><form class="card"><h2>'+(signup?'Crear cuenta':'Iniciar sesión')+'</h2>'+(!window.FIT_API&&location.hostname.endsWith('.github.io')?'<p class="muted">El servidor de cuentas todavía no está conectado.</p>':'')+'<label>Correo electrónico<input name="email" type="email" autocomplete="email" required></label><label>Contraseña<input name="password" type="password" minlength="10" maxlength="256" autocomplete="'+(signup?'new-password':'current-password')+'" required></label>'+(signup?'<label>Código de invitación<input name="invite" required></label>':'')+'<div class="row actions"><button class="primary">'+(signup?'Crear cuenta':'Entrar')+'</button>'+button(signup?'Ya tengo cuenta':'Tengo una invitación','signup')+'</div></form></section>';
@@ -89,7 +134,7 @@ function calendar() {
   const pending=page==='Hoy'&&!data.reviews[lastMonth()];
   const dinner=data.recipes.find(item=>item.id===data.dinners[date]);
   main.innerHTML='<section class="hero"><p class="muted">'+escape(format(fromKey(date),{weekday:'long',day:'numeric',month:'long'}))+'</p><h1>'+page+'</h1></section>'+(pending?'<div class="card row spread"><span>Ya puedes revisar '+escape(monthLabel(lastMonth()))+'</span><button data-action="page" data-value="Revisión">Abrir revisión</button></div>':'')+'<div class="row spread"><h2>Objetivos de la semana</h2>'+button('Editar objetivos','goals')+'</div><div class="grid goals">'+categories.map((name,i)=>'<article class="card"><h3>'+name+'</h3><div class="count">'+counts[i]+' <small>/ '+data.goals[i]+' días</small></div><progress aria-label="'+name+'" value="'+counts[i]+'" max="'+Math.max(1,data.goals[i])+'"></progress></article>').join('')+'</div>'+(page==='Calendario'?'<section class="card"><div class="row spread">'+button('Anterior','prev')+'<b>Semana del '+escape(format(fromKey(start),{day:'numeric',month:'long'}))+'</b>'+button('Siguiente','next')+'</div><div class="daybar">'+days.map(day=>'<button data-action="day" data-value="'+day+'" class="'+(day===date?'primary':'')+'"><small>'+escape(format(fromKey(day),{weekday:'short'}))+'</small>'+fromKey(day).getDate()+(data.sessions.some(item=>item.date===day)?' ·':'')+'</button>').join('')+'</div><label>Ir a una fecha<input id="goto" type="date" value="'+date+'"></label></section>':'')+
-    '<section class="card"><div class="row spread"><h2>Actividades</h2>'+button('Añadir actividad','activity','primary')+'</div>'+(sessions.length?sessions.map(session=>'<article class="item"><div class="row spread"><b>'+session.categories.map(i=>categories[i]).join(' · ')+(session.planned?' · Prevista':'')+'</b><button data-action="activity" data-value="'+session.id+'">Editar</button></div><div class="row">'+session.exercises.map(exercise=>'<button data-action="exercise" data-value="'+escape(exercise.name)+'">'+escape(exercise.name)+'</button>').join('')+'</div>'+(session.notes?'<p>'+escape(session.notes)+'</p>':'')+'</article>').join(''):'<p class="muted">Aún no has registrado actividad este día.</p>')+'</section><section class="card"><div class="row spread"><h2>Cena</h2>'+button(dinner?'Cambiar cena':'Elegir cena','dinner')+'</div>'+(dinner?'<button data-action="recipe-detail" data-value="'+dinner.id+'">'+escape(dinner.name)+'</button>':'<p class="muted">Todavía no hay una cena elegida.</p>')+'</section>';
+    '<section class="card"><div class="row spread"><h2>Actividades</h2>'+button('Añadir actividad','activity','primary')+'</div>'+(sessions.length?sessions.map(session=>'<article class="item"><div class="row spread"><b>'+session.categories.map(i=>categories[i]).join(' · ')+(session.planned?' · Prevista':'')+'</b><button data-action="activity" data-value="'+escape(session.id)+'">Editar</button></div><div class="row">'+session.exercises.map(exercise=>'<button data-action="exercise" data-value="'+escape(exercise.name)+'">'+escape(exercise.name)+'</button>').join('')+'</div>'+(session.notes?'<p>'+escape(session.notes)+'</p>':'')+'</article>').join(''):'<p class="muted">Aún no has registrado actividad este día.</p>')+'</section><section class="card"><div class="row spread"><h2>Cena</h2>'+button(dinner?'Cambiar cena':'Elegir cena','dinner')+'</div>'+(dinner?'<button data-action="recipe-detail" data-value="'+escape(dinner.id)+'">'+escape(dinner.name)+'</button>':'<p class="muted">Todavía no hay una cena elegida.</p>')+'</section>';
   main.querySelector('#goto')?.addEventListener('change',event=>{if(event.target.value){date=event.target.value;draw();}});
 }
 function open(title,contents) {
@@ -110,7 +155,7 @@ function activities(id,template) {
   const session=data.sessions.find(item=>item.id===id);
   const preset=session||template;
   const names=[...new Set([...Object.keys(catalog),...data.sessions.flatMap(item=>item.exercises.map(exercise=>exercise.name)),...(data.routines||[]).flatMap(item=>item.exercises.map(exercise=>exercise.name))])];
-  open(session?'Editar actividad':template?escape(template.title):'Añadir actividad','<form><label>Fecha<input type="date" name="date" required value="'+(session?.date||date)+'"></label><label>Estado<select name="state"><option value="done">Hecha</option><option value="planned" '+((session?.planned||template)?'selected':'')+'>Prevista</option></select></label><fieldset><legend>Actividad</legend><div class="row">'+categories.map((name,i)=>'<label class="row"><input style="width:auto" type="checkbox" name="category" value="'+i+'" '+(preset?.categories.includes(i)?'checked':'')+'>'+name+'</label>').join('')+'</div></fieldset><datalist id="catalog">'+names.map(name=>'<option value="'+escape(name)+'"></option>').join('')+'</datalist><div id="exercise-rows">'+(preset?.exercises||[]).map(exerciseRow).join('')+'</div>'+button('Añadir ejercicio','add-exercise')+'<label>Notas de la sesión<textarea name="notes">'+escape(preset?.notes)+'</textarea></label><div class="row"><button class="primary">Guardar actividad</button>'+(session?'<button type="button" data-action="delete-session" data-value="'+id+'">Eliminar actividad</button>':'')+'</div></form>');
+  open(session?'Editar actividad':template?escape(template.title):'Añadir actividad','<form><label>Fecha<input type="date" name="date" required value="'+(session?.date||date)+'"></label><label>Estado<select name="state"><option value="done">Hecha</option><option value="planned" '+((session?.planned||template)?'selected':'')+'>Prevista</option></select></label><fieldset><legend>Actividad</legend><div class="row">'+categories.map((name,i)=>'<label class="row"><input style="width:auto" type="checkbox" name="category" value="'+i+'" '+(preset?.categories.includes(i)?'checked':'')+'>'+name+'</label>').join('')+'</div></fieldset><datalist id="catalog">'+names.map(name=>'<option value="'+escape(name)+'"></option>').join('')+'</datalist><div id="exercise-rows">'+(preset?.exercises||[]).map(exerciseRow).join('')+'</div>'+button('Añadir ejercicio','add-exercise')+'<label>Notas de la sesión<textarea name="notes">'+escape(preset?.notes)+'</textarea></label><div class="row"><button class="primary">Guardar actividad</button>'+(session?'<button type="button" data-action="delete-session" data-value="'+escape(id)+'">Eliminar actividad</button>':'')+'</div></form>');
   submit(dialog.querySelector('form'),async values=>{
     const selected=values.getAll('category').map(Number);
     if(!selected.length) throw Error('Elige al menos una actividad.');
@@ -171,12 +216,12 @@ function meals() {
   const logged=data.meals.filter(item=>item.date===date);
   const known=logged.filter(item=>item.kcal!==null);
   const kcal=known.reduce((sum,item)=>sum+item.kcal,0);
-  main.innerHTML='<section class="hero"><h1>Comidas</h1><label>Fecha<input id="meal-date" type="date" value="'+date+'"></label></section><section class="card"><div class="row spread"><h2>Diario</h2>'+button('Añadir comida','meal','primary')+'</div><p>'+(known.length?kcal+' kcal registradas':'Sin calorías registradas')+(data.calorieGoal?' · objetivo '+data.calorieGoal+' kcal':'')+'</p><p class="muted">El total incluye solo las entradas con calorías. Puede ser un registro parcial del día.</p>'+logged.map(item=>'<div class="item row spread"><span>'+escape(item.name)+' · '+(item.kcal===null?'sin estimación':item.kcal+' kcal'+(item.estimated?' estimadas':''))+'</span><button data-action="meal" data-value="'+item.id+'">Editar</button></div>').join('')+'</section><section class="card"><div class="row spread"><h2>Recetas</h2>'+button('Añadir receta','recipe')+'</div>'+data.recipes.map(recipe=>'<div class="item row spread"><button data-action="recipe-detail" data-value="'+recipe.id+'">'+escape(recipe.name)+'</button><button data-action="recipe" data-value="'+recipe.id+'">Editar</button></div>').join('')+'</section>';
+  main.innerHTML='<section class="hero"><h1>Comidas</h1><label>Fecha<input id="meal-date" type="date" value="'+date+'"></label></section><section class="card"><div class="row spread"><h2>Diario</h2>'+button('Añadir comida','meal','primary')+'</div><p>'+(known.length?kcal+' kcal registradas':'Sin calorías registradas')+(data.calorieGoal?' · objetivo '+data.calorieGoal+' kcal':'')+'</p><p class="muted">El total incluye solo las entradas con calorías. Puede ser un registro parcial del día.</p>'+logged.map(item=>'<div class="item row spread"><span>'+escape(item.name)+' · '+(item.kcal===null?'sin estimación':item.kcal+' kcal'+(item.estimated?' estimadas':''))+'</span><button data-action="meal" data-value="'+escape(item.id)+'">Editar</button></div>').join('')+'</section><section class="card"><div class="row spread"><h2>Recetas</h2>'+button('Añadir receta','recipe')+'</div>'+data.recipes.map(recipe=>'<div class="item row spread"><button data-action="recipe-detail" data-value="'+escape(recipe.id)+'">'+escape(recipe.name)+'</button><button data-action="recipe" data-value="'+escape(recipe.id)+'">Editar</button></div>').join('')+'</section>';
   main.querySelector('#meal-date').onchange=event=>{if(event.target.value){date=event.target.value;draw();}};
 }
 function meal(id) {
   const item=data.meals.find(entry=>entry.id===id);
-  open(item?'Editar comida':'Añadir comida','<form><label>Plato y cantidad<input name="name" required value="'+escape(item?.name)+'" placeholder="Arroz del trabajo, un plato"></label><label>Calorías totales (opcional)<input name="kcal" type="number" min="0" value="'+escape(item?.kcal)+'"></label><div class="row"><label>Cantidad (g)<input name="grams" type="number" min="0" step="any"></label><label>Calorías por 100 g<input name="per100" type="number" min="0" step="any"></label></div><label class="row"><input style="width:auto" name="estimated" type="checkbox" '+(item?.estimated||!item?'checked':'')+'> Calorías estimadas</label><div class="row"><button class="primary">Guardar</button>'+(item?'<button type="button" data-action="delete-meal" data-value="'+id+'">Eliminar</button>':'')+'</div></form>');
+  open(item?'Editar comida':'Añadir comida','<form><label>Plato y cantidad<input name="name" required value="'+escape(item?.name)+'" placeholder="Arroz del trabajo, un plato"></label><label>Calorías totales (opcional)<input name="kcal" type="number" min="0" value="'+escape(item?.kcal)+'"></label><div class="row"><label>Cantidad (g)<input name="grams" type="number" min="0" step="any"></label><label>Calorías por 100 g<input name="per100" type="number" min="0" step="any"></label></div><label class="row"><input style="width:auto" name="estimated" type="checkbox" '+(item?.estimated||!item?'checked':'')+'> Calorías estimadas</label><div class="row"><button class="primary">Guardar</button>'+(item?'<button type="button" data-action="delete-meal" data-value="'+escape(id)+'">Eliminar</button>':'')+'</div></form>');
   submit(dialog.querySelector('form'),async values=>{
     const manual=values.get('kcal'), grams=values.get('grams'), per100=values.get('per100');
     if((grams==='')!==(per100==='')) throw Error('Para calcular calorías, añade los gramos y las calorías por 100 g.');
@@ -196,7 +241,7 @@ function recipe(id) {
   });
 }
 function dinner() {
-  open('Elegir cena','<p class="muted">'+escape(format(fromKey(date),{weekday:'long',day:'numeric',month:'long'}))+'</p>'+(data.recipes.length?'<form><label>Receta<select name="recipe"><option value="">Sin cena planificada</option>'+data.recipes.map(item=>'<option value="'+item.id+'" '+(data.dinners[date]===item.id?'selected':'')+'>'+escape(item.name)+'</option>').join('')+'</select></label><button class="primary">Guardar</button></form>':'<p>Añade una receta para poder elegirla.</p>'+button('Añadir receta','recipe','primary')));
+  open('Elegir cena','<p class="muted">'+escape(format(fromKey(date),{weekday:'long',day:'numeric',month:'long'}))+'</p>'+(data.recipes.length?'<form><label>Receta<select name="recipe"><option value="">Sin cena planificada</option>'+data.recipes.map(item=>'<option value="'+escape(item.id)+'" '+(data.dinners[date]===item.id?'selected':'')+'>'+escape(item.name)+'</option>').join('')+'</select></label><button class="primary">Guardar</button></form>':'<p>Añade una receta para poder elegirla.</p>'+button('Añadir receta','recipe','primary')));
   const form=dialog.querySelector('form');
   if(form) submit(form,async values=>{
     await save(next=>{if(values.get('recipe'))next.dinners[date]=values.get('recipe');else delete next.dinners[date];});
@@ -216,7 +261,7 @@ function review() {
   const month=lastMonth(), saved=data.reviews[month]||{};
   const selected=data.sessions.filter(item=>!item.planned&&item.date.startsWith(month));
   const counts=categories.map((category,i)=>[category,new Set(selected.filter(item=>item.categories.includes(i)).map(item=>item.date)).size]);
-  main.innerHTML='<section class="hero"><h1>Revisión mensual</h1><p class="muted">'+escape(monthLabel(month))+'</p></section><section class="card"><h2>Tu actividad</h2><p>'+counts.map(([name,count])=>name+' '+count+' días').join(' · ')+'</p></section><form class="card"><h2>Qué quieres mantener o cambiar</h2><label>¿Qué ejercicios quieres repetir o cambiar?<textarea name="exercise">'+escape(saved.exercise)+'</textarea></label><label>¿Te encajan tus objetivos semanales?<textarea name="frequency">'+escape(saved.frequency)+'</textarea></label><label>¿Qué cenas quieres mantener o sustituir?<textarea name="food">'+escape(saved.food)+'</textarea></label><label>Borrador editable<textarea id="draft" name="draft">'+escape(saved.draft)+'</textarea></label><div class="row"><button class="primary" value="save">Guardar revisión</button><button value="generate">Compartir resumen y generar borrador</button></div><p class="muted">Al generar se comparten con el modelo los totales de actividad y tus respuestas. El borrador queda disponible para consultar y editar.</p></form>';
+  main.innerHTML='<section class="hero"><h1>Revisión mensual</h1><p class="muted">'+escape(monthLabel(month))+'</p></section><section class="card"><h2>Tu actividad</h2><p>'+counts.map(([name,count])=>name+' '+count+' días').join(' · ')+'</p></section><form class="card"><h2>Qué quieres mantener o cambiar</h2><label>¿Qué ejercicios quieres repetir o cambiar?<textarea name="exercise">'+escape(saved.exercise)+'</textarea></label><label>¿Te encajan tus objetivos semanales?<textarea name="frequency">'+escape(saved.frequency)+'</textarea></label><label>¿Qué cenas quieres mantener o sustituir?<textarea name="food">'+escape(saved.food)+'</textarea></label><label>Borrador editable<textarea id="draft" name="draft">'+escape(saved.draft)+'</textarea></label><div class="row"><button class="primary" value="save">Guardar revisión</button>'+(personalMode?'':'<button value="generate">Compartir resumen y generar borrador</button>')+'</div><p class="muted">'+(personalMode?'Escribe y guarda aquí los cambios que quieras probar el próximo mes.':'Al generar se comparten con el modelo los totales de actividad y tus respuestas. El borrador queda disponible para consultar y editar.')+'</p></form>';
   submit(main.querySelector('form'),async(values,clicked)=>{
     const record=Object.fromEntries(values);
     if(clicked.value==='generate') {
@@ -235,6 +280,8 @@ document.addEventListener('click',async event=>{
   const {action,value}=target.dataset;
   try {
     switch(action) {
+      case 'copies': copies();break;
+      case 'export-copy': exportCopy();break;
       case 'signup': signup=!signup;draw();break;
       case 'logout':
         await api('logout','POST').catch(()=>{});
@@ -271,7 +318,15 @@ document.addEventListener('click',async event=>{
   } catch(error) {notify(error.message);}
 });
 (async()=>{
-  if(token) {
+  if(personalMode) {
+    try {
+      const stored=localStorage.getItem(storageKey);
+      data=stored?JSON.parse(stored):freshData();
+    } catch {
+      main.textContent='No se han podido leer los registros de este navegador.';
+      return;
+    }
+  } else if(token) {
     try {const result=await api('data');data=result.data;email=result.email;}
     catch(error){notify(error.message);}
   }

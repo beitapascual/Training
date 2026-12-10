@@ -17,3 +17,7 @@ La aplicación muestra la revisión del mes anterior al abrirla. Se puede guarda
 ## Importar plantillas
 
 Con una sesión iniciada, abre **Rutinas → Importar rutinas** y elige el archivo JSON. Puedes usar una plantilla en cualquier fecha, editar sus ejercicios, cargas y series, y guardar la actividad como prevista o hecha. La importación guarda las plantillas en la cuenta activa. Si vuelves a importar una plantilla con el mismo título, se actualiza sin modificar las sesiones guardadas.
+
+## Modo personal
+
+La versión de GitHub Pages usa `FIT_MODE = 'personal'`. Los registros se guardan en el navegador y se pueden exportar o restaurar desde **Copias**. Cada navegador conserva sus propios registros. La revisión mensual se puede rellenar manualmente. Para usar de nuevo el servidor de cuentas, retira esa opción y configura `FIT_API` según el alojamiento.
